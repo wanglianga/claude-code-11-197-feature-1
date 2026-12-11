@@ -1,110 +1,49 @@
 import type { SignRecord } from '../domain';
 
-// 签认记录持久化。主存储为版本化的结构化记录数组，
-// 每条都含牌号 id、版次 edition、区域 area/areaName 等，
-// 关页重开后由记录面板与 window 接口均可查到。
-// 同时维护旧版应用使用的 'shipment' 复合键数组（"P01/A/0"），
-// 便于与既有核验约定兼容。
+// 待字校样的签认持久化：同一稿只保留“当前版次”的一份有效签认。
+// 退回本稿即删除该记录；回到 A 版重新出画并核对后可再次签认。
+// 记录结构化保存在 localStorage，关页重开仍可查到当时签认的版次、
+// 站码、字形材料与两项等待指标。
 
-const RECORDS_KEY = 'batch-proof-records-v1';
-const LEGACY_SHIPMENT_KEY = 'shipment';
+const RECORD_KEY = 'waiting-proof-record-v1';
+const LEGACY_RECEIPT_KEY = 'sign-approved';
 
 function isSignRecord(value: unknown): value is SignRecord {
   if (typeof value !== 'object' || value === null) return false;
   const r = value as Record<string, unknown>;
-  return typeof r.id === 'string'
-    && (r.edition === 'A' || r.edition === 'B')
-    && typeof r.area === 'number'
+  return (r.edition === 'A' || r.edition === 'B')
+    && typeof r.stationCode === 'string'
     && typeof r.signedAt === 'string';
 }
 
-function legacyKeyToRecord(key: string): SignRecord | null {
-  const m = /^(P\d+)\/([AB])\/([0-2])$/.exec(key);
-  if (!m) return null;
-  const [, id, edition, areaStr] = m;
-  const area = Number(areaStr) as SignRecord['area'];
-  const areaNames = ['车站入口', '换乘通道', '服务柜台'];
-  const codes = ['B12', 'C04', 'D09'];
-  const fontStems = [`${edition}-${area}`];
-  return {
-    id,
-    edition: edition as SignRecord['edition'],
-    area,
-    areaName: areaNames[area],
-    stationCode: codes[area],
-    wording: '',
-    fontStem: fontStems[0],
-    confirmedRecordPath: `delivery/${edition}-${area}${id === 'P03' ? '-retry' : ''}.json`,
-    signedAt: new Date(0).toISOString(),
-    waitMs: 0,
-    glyphRequests: 1,
-    glyphBytes: 0,
-  };
-}
-
-export function loadRecords(): SignRecord[] {
+export function loadRecord(): SignRecord | null {
   try {
-    const raw = localStorage.getItem(RECORDS_KEY);
+    const raw = localStorage.getItem(RECORD_KEY);
     if (raw) {
       const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed.filter(isSignRecord).sort((a, b) => a.id.localeCompare(b.id));
-      }
+      if (isSignRecord(parsed)) return parsed;
     }
   } catch {
-    // 存储不可用或内容损坏时退回旧键迁移
+    // 存储不可用或内容损坏时按无记录处理
   }
-
-  // 迁移旧版 'shipment' 复合键
-  try {
-    const legacyRaw = localStorage.getItem(LEGACY_SHIPMENT_KEY);
-    if (legacyRaw) {
-      const keys: unknown = JSON.parse(legacyRaw);
-      if (Array.isArray(keys)) {
-        const migrated = keys
-          .filter((k): k is string => typeof k === 'string')
-          .map(legacyKeyToRecord)
-          .filter((r): r is SignRecord => r !== null);
-        if (migrated.length > 0) {
-          persistRecords(migrated);
-          return migrated.sort((a, b) => a.id.localeCompare(b.id));
-        }
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return [];
+  return null;
 }
 
-export function persistRecords(records: SignRecord[]): void {
-  const sorted = [...records].sort((a, b) => a.id.localeCompare(b.id));
-  localStorage.setItem(RECORDS_KEY, JSON.stringify(sorted));
-  // 兼容旧约定：复合键集合
-  const legacyKeys = sorted.map((r) => `${r.id}/${r.edition}/${r.area}`);
-  localStorage.setItem(LEGACY_SHIPMENT_KEY, JSON.stringify([...new Set(legacyKeys)]));
+export function saveRecord(record: SignRecord): SignRecord {
+  localStorage.setItem(RECORD_KEY, JSON.stringify(record));
+  // 兼容旧台的签认回执键：只保留当前版次
+  localStorage.setItem(LEGACY_RECEIPT_KEY, `${record.edition}-${record.area}`);
+  return record;
 }
 
-/** 按牌号 upsert（重复签认同一块不产生重复记录） */
-export function upsertRecord(record: SignRecord): SignRecord[] {
-  const current = loadRecords().filter((r) => r.id !== record.id);
-  const next = [...current, record].sort((a, b) => a.id.localeCompare(b.id));
-  persistRecords(next);
-  return next;
-}
-
-export function clearAllRecords(): void {
-  localStorage.removeItem(RECORDS_KEY);
-  localStorage.removeItem(LEGACY_SHIPMENT_KEY);
-}
-
-/** 供核验脚本在页面上下文读取记录 */
-export function recordsFromStorage(): SignRecord[] {
-  return loadRecords();
+/** 退回本稿：撤掉当前稿的有效签认 */
+export function clearRecord(): void {
+  localStorage.removeItem(RECORD_KEY);
+  localStorage.removeItem(LEGACY_RECEIPT_KEY);
 }
 
 if (typeof window !== 'undefined') {
   Object.assign(window, {
-    __BATCH_RECORDS__: () => recordsFromStorage(),
+    __PROOF_RECORD__: () => loadRecord(),
   });
 }

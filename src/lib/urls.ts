@@ -1,5 +1,5 @@
 // 静态资源 URL 解析。构建使用相对基址（base './'），开发态 BASE_URL 为 '/'；
-// 统一按当前文档目录解析，保证根路径与子路径托管都能取到 delivery/fonts。
+// 统一按当前文档目录解析，保证根路径与子路径托管都能取到 fonts 资源。
 
 export function assetUrl(relativePath: string): string {
   const base = import.meta.env.BASE_URL || '/';

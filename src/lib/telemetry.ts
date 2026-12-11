@@ -1,86 +1,119 @@
-import type { ProofDef } from '../domain';
+import type { Edition } from '../domain';
 
-// 每块牌的核验遥测：等待时长、字形请求数、实收字节、实绘宽度。
-// 同时挂到 window.__PROOF_TELEMETRY__ 供 Playwright 核验脚本读取，
-// 页面内的遥测面板也展示同一份数据。
+// 每个版次一条核验遥测：阶段、字形请求数、实收字节、实绘宽度，
+// 以及题面要求记录的两项等待：
+//   firstPaintMs —— 从打开页面到 A 版首次正确出画；
+//   switchWaitMs —— 从切换到某版到该版正确出画、可以签认。
+// 挂到 window.__PROOF_TELEMETRY__ 供 Playwright 核验脚本与页面面板读取。
 
 export type CheckPhase =
-  | 'record-loading'
-  | 'incomplete'
+  | 'idle'
   | 'font-loading'
   | 'verifying'
   | 'ready'
   | 'error';
 
-export interface ProofTelemetry {
-  id: string;
-  attempt: number;
+export interface EditionTelemetry {
+  edition: Edition;
   phase: CheckPhase;
-  /** 本次检查开始的 performance.now() */
-  startedAt: number;
-  recordPath: string;
-  recordActive: boolean | null;
-  recordAt: number | null;
+  /** 字形子集 URL */
   fontUrl: string | null;
-  /** 本牌实际发起的字形请求次数（同一 URL 去重后为 1） */
+  /** 实际发起的字形请求次数（同一 URL 去重，重复切换不重复计数） */
   fontRequests: number;
   /** 字形响应体实收字节（Resource Timing encodedBodySize） */
   fontBytes: number;
+  /** 本次切换发起加载的 performance.now()，每次换版重置 */
+  switchStartedAt: number | null;
+  /** 字体加载完成时刻 */
   fontLoadedAt: number | null;
-  /** Canvas/DOM 实测成对符号宽度（CSS px @40） */
+  /** Canvas 实测成对符号宽度（CSS px @40） */
   measuredWidth: number | null;
-  verifiedAt: number | null;
-  /** 正确版次符号实际画出的时刻 */
+  /** 正确版次符号实际画出、可签认的时刻 */
   paintedAt: number | null;
-  /** 从导航到正确出画的等待毫秒 */
-  waitMs: number | null;
+  /** 从打开页面到 A 版首次正确出画的等待毫秒 */
+  firstPaintMs: number | null;
+  /** 从切换到本版到本版可签认的等待毫秒 */
+  switchWaitMs: number | null;
   message: string;
 }
 
-type Listener = (snapshot: Record<string, ProofTelemetry>) => void;
+type Listener = (snapshot: Record<Edition, EditionTelemetry>) => void;
+
+function blank(edition: Edition, fontUrl: string | null): EditionTelemetry {
+  return {
+    edition,
+    phase: 'idle',
+    fontUrl,
+    fontRequests: 0,
+    fontBytes: 0,
+    switchStartedAt: null,
+    fontLoadedAt: null,
+    measuredWidth: null,
+    paintedAt: null,
+    firstPaintMs: null,
+    switchWaitMs: null,
+    message: '尚未切换到该版',
+  };
+}
 
 class TelemetryStore {
-  private items = new Map<string, ProofTelemetry>();
+  private items: Record<Edition, EditionTelemetry>;
   private listeners = new Set<Listener>();
 
-  start(p: ProofDef, attempt: number, recordPath: string): ProofTelemetry {
-    const t: ProofTelemetry = {
-      id: p.id,
-      attempt,
-      phase: 'record-loading',
-      startedAt: performance.now(),
-      recordPath,
-      recordActive: null,
-      recordAt: null,
-      fontUrl: null,
-      fontRequests: 0,
-      fontBytes: 0,
-      fontLoadedAt: null,
-      measuredWidth: null,
-      verifiedAt: null,
-      paintedAt: null,
-      waitMs: null,
-      message: '正在获取本区到货记录',
-    };
-    this.items.set(p.id, t);
+  constructor(urls: Record<Edition, string | null>) {
+    this.items = { A: blank('A', urls.A), B: blank('B', urls.B) };
+  }
+
+  /** 一次换版开始：重置本次切换相关字段，但累计请求/字节保留 */
+  beginSwitch(edition: Edition, fontUrl: string, at: number): void {
+    const t = this.items[edition];
+    t.phase = 'font-loading';
+    t.fontUrl = fontUrl;
+    t.switchStartedAt = at;
+    t.fontLoadedAt = null;
+    t.measuredWidth = null;
+    t.paintedAt = null;
+    t.switchWaitMs = null;
+    t.message = '字形未到齐，站码与中阿对照文字可先行核对';
     this.emit();
-    return t;
   }
 
-  update(id: string, patch: Partial<ProofTelemetry>): ProofTelemetry | undefined {
-    const t = this.items.get(id);
-    if (!t) return undefined;
-    Object.assign(t, patch);
+  update(edition: Edition, patch: Partial<EditionTelemetry>): void {
+    Object.assign(this.items[edition], patch);
     this.emit();
-    return t;
   }
 
-  get(id: string): ProofTelemetry | undefined {
-    return this.items.get(id);
+  /** 正确出画：固化两项等待指标 */
+  markReady(
+    edition: Edition,
+    at: number,
+    measuredWidth: number,
+    firstPaintMs: number | null,
+  ): void {
+    const t = this.items[edition];
+    t.phase = 'ready';
+    t.paintedAt = at;
+    t.measuredWidth = measuredWidth;
+    t.switchWaitMs = t.switchStartedAt != null ? Math.round(at - t.switchStartedAt) : null;
+    if (edition === 'A' && t.firstPaintMs == null) {
+      t.firstPaintMs = firstPaintMs ?? Math.round(at);
+    }
+    t.message = `正确${edition}版符号已实际画出（实测成对宽 ${measuredWidth.toFixed(1)}px），可以签认`;
+    this.emit();
   }
 
-  snapshot(): Record<string, ProofTelemetry> {
-    return Object.fromEntries(this.items.entries());
+  markError(edition: Edition, message: string): void {
+    this.items[edition].phase = 'error';
+    this.items[edition].message = message;
+    this.emit();
+  }
+
+  get(edition: Edition): EditionTelemetry {
+    return this.items[edition];
+  }
+
+  snapshot(): Record<Edition, EditionTelemetry> {
+    return { A: { ...this.items.A }, B: { ...this.items.B } };
   }
 
   subscribe(fn: Listener): () => void {
@@ -94,11 +127,11 @@ class TelemetryStore {
   }
 }
 
-export const telemetry = new TelemetryStore();
+export const telemetry = new TelemetryStore({ A: null, B: null });
 
 declare global {
   interface Window {
-    __PROOF_TELEMETRY__?: () => Record<string, ProofTelemetry>;
+    __PROOF_TELEMETRY__?: () => Record<Edition, EditionTelemetry>;
   }
 }
 

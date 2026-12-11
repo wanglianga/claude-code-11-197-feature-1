@@ -1,9 +1,9 @@
 {
-  "name": "wayfinding-proof-review",
+  "name": "waiting-glyph-proof-review",
   "private": true,
-  "version": "2.0.0",
+  "version": "1.0.0",
   "type": "module",
-  "description": "车站导向牌批次校样台（React + TypeScript + Vite）：分区材料校验、正确版次字形实绘验签、记录持久化与传输/位移核验",
+  "description": "多语导向牌待字校样台（React + TypeScript + Vite）：单牌 A/B 同名版次换版、待字签认门禁、退回撤签与传输/位移核验",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build --base ./ --target esnext",

@@ -3,8 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: wayfinding-proof-review:2.0.0
-    container_name: wayfinding-proof-review
+    image: waiting-glyph-proof-review:1.0.0
+    container_name: waiting-glyph-proof-review
     ports:
       - "8765:8765"
     restart: unless-stopped
